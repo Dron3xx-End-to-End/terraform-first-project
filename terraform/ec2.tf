@@ -25,6 +25,10 @@ resource "aws_launch_template" "terraform-first-project-lt" {
     security_groups             = [aws_security_group.terraform-first-project-sg.id]
   }
 
+  iam_instance_profile {
+    name = aws_iam_instance_profile.application-role-profile.name
+  }
+
   user_data = base64encode(<<-USER_DATA
         #!/bin/bash
         set -euo pipefail

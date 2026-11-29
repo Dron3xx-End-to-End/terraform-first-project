@@ -47,10 +47,10 @@ groups:
           description: "The instance has been down for more than 1 minute."
 
       - alert: LowMemoryAvailable
-        expr: node_memory_MemAvailable_bytes / 1024^3 < 2
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < 15
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Low memory available on instance {{ $labels.instance }}"
-          description: "Available memory is below 2GiB for more than 5 minutes."
+          description: "Available memory is below 15% for more than 5 minutes."
