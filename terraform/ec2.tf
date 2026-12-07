@@ -32,33 +32,42 @@ resource "aws_launch_template" "terraform-first-project-lt" {
   user_data = base64encode(<<-USER_DATA
         #!/bin/bash
         set -euo pipefail
-        dnf update -y
-        dnf install -y httpd curl
-        systemctl start httpd
-        systemctl enable httpd
-        echo "<h1>Terraform first project</h1>" > /var/www/html/index.html
+        install_dependencies() {
+          dnf update -y
+          dnf install -y httpd amazon-cloudwatch-agent
+        }
 
-        if ! id -u node_exporter >/dev/null 2>&1; then
-          useradd --system --no-create-home -s /sbin/nologin node_exporter
-        fi
+        prepare_apache() {
+          echo "<h1>Terraform first project</h1>" > /var/www/html/index.html
+          systemctl enable httpd
+          systemctl start httpd
+          systemctl is-active --quiet httpd
+        }
 
-        if [ ! -f /usr/local/bin/node_exporter ]; then
-          mkdir -p /tmp/node_exporter
-          trap 'rm -rf /tmp/node_exporter' EXIT
+        install_node_exporter() {
+          if ! id -u node_exporter >/dev/null 2>&1; then
+            useradd --system --no-create-home -s /sbin/nologin node_exporter
+          fi
 
-          curl -fL https://github.com/prometheus/node_exporter/releases/download/v1.13.1/node_exporter-1.13.1.linux-amd64.tar.gz \
-               -o /tmp/node_exporter/node_exporter-1.13.1.linux-amd64.tar.gz
+          if [ ! -f /usr/local/bin/node_exporter ]; then
+            mkdir -p /tmp/node_exporter
+            trap 'rm -rf /tmp/node_exporter' EXIT
 
-          curl -fL https://github.com/prometheus/node_exporter/releases/download/v1.13.1/sha256sums.txt \
-               -o /tmp/node_exporter/sha256sums.txt
+            curl -fL https://github.com/prometheus/node_exporter/releases/download/v1.13.1/node_exporter-1.13.1.linux-amd64.tar.gz \
+                 -o /tmp/node_exporter/node_exporter-1.13.1.linux-amd64.tar.gz
 
-          (cd /tmp/node_exporter && grep " node_exporter-1.13.1.linux-amd64.tar.gz" sha256sums.txt | sha256sum -c -)
+            curl -fL https://github.com/prometheus/node_exporter/releases/download/v1.13.1/sha256sums.txt \
+                 -o /tmp/node_exporter/sha256sums.txt
 
-          tar xvfz /tmp/node_exporter/node_exporter-1.13.1.linux-amd64.tar.gz -C /tmp/node_exporter
-          install -o root -g root -m 0755 /tmp/node_exporter/node_exporter-1.13.1.linux-amd64/node_exporter /usr/local/bin/node_exporter          
-        fi
+            (cd /tmp/node_exporter && grep " node_exporter-1.13.1.linux-amd64.tar.gz" sha256sums.txt | sha256sum -c -)
 
-        cat <<'NODE_SERVICE' >/etc/systemd/system/node-exporter.service
+            tar xvfz /tmp/node_exporter/node_exporter-1.13.1.linux-amd64.tar.gz -C /tmp/node_exporter
+            install -o root -g root -m 0755 /tmp/node_exporter/node_exporter-1.13.1.linux-amd64/node_exporter /usr/local/bin/node_exporter          
+          fi
+        }
+        
+        configure_node_exporter() {
+          cat <<'NODE_SERVICE' >/etc/systemd/system/node-exporter.service
         [Unit]
         Description=Node Exporter
         Wants=network-online.target
@@ -67,15 +76,40 @@ resource "aws_launch_template" "terraform-first-project-lt" {
         [Service]
         User=node_exporter
         Group=node_exporter
-        ExecStart=/usr/local/bin/node_exporter --web.listen-address=:9100
+        Type=simple
         Restart=on-failure
         RestartSec=5s
+        ExecStart=/usr/local/bin/node_exporter --web.listen-address=:9100
 
         [Install]
         WantedBy=multi-user.target
-        NODE_SERVICE
-        systemctl daemon-reload
-        systemctl enable --now node-exporter
+NODE_SERVICE
+          systemctl daemon-reload
+          systemctl enable --now node-exporter
+          systemctl is-active --quiet node-exporter
+        }
+
+        configure_cloudwatch_agent() {
+          mkdir -p /opt/aws/amazon-cloudwatch-agent/etc
+          cat <<'CW_CONFIG' >/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+          ${file("${path.module}/cloudwatch_config.json")}
+CW_CONFIG
+
+          /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+            -a fetch-config \
+            -m ec2 \
+            -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json \
+            -s
+          systemctl enable amazon-cloudwatch-agent
+          systemctl is-active --quiet amazon-cloudwatch-agent
+        }
+
+        install_dependencies
+        prepare_apache
+        install_node_exporter
+        configure_node_exporter
+        configure_cloudwatch_agent
+
         USER_DATA
   )
 

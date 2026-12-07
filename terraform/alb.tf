@@ -10,7 +10,7 @@ resource "aws_lb" "terraform-first-project-lb" {
   drop_invalid_header_fields = true
   enable_deletion_protection = false
   enable_http2               = true
-  load_balancer_type        = "application"
+  load_balancer_type         = "application"
 
   subnets         = module.vpc.public_subnets
   security_groups = [aws_security_group.terraform-first-project-lb-sg.id]

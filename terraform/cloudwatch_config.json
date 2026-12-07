@@ -1,0 +1,33 @@
+{
+  "agent": {
+    "run_as_user": "root"
+},
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/messages",
+            "log_group_name": "application-log-group",
+            "log_stream_name": "{instance_id}-messages"
+          },
+          {
+            "file_path": "/var/log/cloud-init-output.log",
+            "log_group_name": "application-log-group",
+            "log_stream_name": "{instance_id}-cloud-init-output"
+          },
+          {
+            "file_path": "/var/log/httpd/access_log",
+            "log_group_name": "application-log-group",
+            "log_stream_name": "{instance_id}-access_log"
+          },
+          {
+            "file_path": "/var/log/httpd/error_log",
+            "log_group_name": "application-log-group",
+            "log_stream_name": "{instance_id}-error_log"
+          }
+        ]
+      }
+    }
+  }
+}

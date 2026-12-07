@@ -1,0 +1,33 @@
+{
+  "agent": {
+    "run_as_user": "root"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/messages",
+            "log_group_name": "monitoring-log-group",
+            "log_stream_name": "{instance_id}-messages"
+          },
+          {
+            "file_path": "/var/log/cloud-init.log",
+            "log_group_name": "monitoring-log-group",
+            "log_stream_name": "{instance_id}-cloud-init"
+          },
+          {
+            "file_path": "/var/log/cloud-init-output.log",
+            "log_group_name": "monitoring-log-group",
+            "log_stream_name": "{instance_id}-cloud-init-output"
+          },
+          {
+            "file_path": "/var/lib/docker/containers/*/*-json.log",
+            "log_group_name": "monitoring-log-group",
+            "log_stream_name": "{instance_id}-docker"
+          }
+        ]
+      }
+    }
+  }
+}

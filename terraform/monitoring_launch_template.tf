@@ -1,7 +1,7 @@
 resource "aws_launch_template" "monitoring" {
-  name_prefix   = "monitoring-"
-  image_id = data.aws_ami.terraform-first-project-ami.id
-  instance_type = "t3.small"
+  name_prefix            = "monitoring-"
+  image_id               = data.aws_ami.terraform-first-project-ami.id
+  instance_type          = "t3.small"
   vpc_security_group_ids = [aws_security_group.monitoring.id]
 
   iam_instance_profile {
@@ -9,16 +9,16 @@ resource "aws_launch_template" "monitoring" {
   }
 
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = "required"
     http_put_response_hop_limit = 2
   }
 
   block_device_mappings {
     device_name = data.aws_ami.terraform-first-project-ami.root_device_name
     ebs {
-      volume_size = 20
-      volume_type = "gp3"
-      encrypted = true
+      volume_size           = 20
+      volume_type           = "gp3"
+      encrypted             = true
       delete_on_termination = true
     }
   }
@@ -61,12 +61,29 @@ resource "aws_launch_template" "monitoring" {
     chmod +x /usr/local/lib/docker/cli-plugins/docker-compose || return 1
 
     systemctl enable --now docker || return 1
+    systemctl is-active --quiet docker || return 1
     docker compose version || return 1
+    docker info --format '{{.LoggingDriver}}' || return 1
 
     usermod -aG docker ec2-user || return 1
     mkdir -p /opt/monitoring || return 1
     chown ec2-user:ec2-user /opt/monitoring || return 1
     echo "Monitoring instance setup"
+    return 0
+  }
+
+  configure_cloudwatch_agent() {
+    mkdir -p /opt/aws/amazon-cloudwatch-agent/etc || return 1
+    cat <<'CW_CONFIG' > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    ${file("${path.module}/monitoring_cloudwatch_config.json")}
+CW_CONFIG
+    /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+      -a fetch-config \
+      -m ec2 \
+      -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json \
+      -s || return 1
+    systemctl enable amazon-cloudwatch-agent || return 1
+    systemctl is-active --quiet amazon-cloudwatch-agent || return 1
     return 0
   }
 
@@ -125,6 +142,24 @@ resource "aws_launch_template" "monitoring" {
       continue
     fi
   done
+
+  for i in {1..3}; do
+    if configure_cloudwatch_agent; then
+      echo "CloudWatch agent configuration succeeded"
+      break
+    else
+      echo "CloudWatch agent configuration failed, attempt $i"
+      if [ $i -eq 3 ]; then
+        echo "CloudWatch agent configuration failed all 3 attempts"
+        report_instance_failure || exit 1
+        exit 1
+      fi
+      sleep 15
+      continue
+    fi
+  done
+
+  # end of configure_cloudwatch_agent loop
 
   EOF
   )
