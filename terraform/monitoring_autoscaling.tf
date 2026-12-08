@@ -15,6 +15,7 @@ resource "aws_autoscaling_group" "monitoring" {
   vpc_zone_identifier = module.vpc.private_subnets
 
   depends_on = [
-    aws_iam_role_policy.monitoring-role-policy
+    aws_iam_role_policy.monitoring-role-policy,
+    aws_iam_role_policy_attachment.cloudwatch-role-attachment
   ]
 }

@@ -47,6 +47,80 @@ resource "aws_launch_template" "monitoring" {
     return 0
   }
 
+  passwords() {
+    umask 077 || return 1
+    mkdir -p /opt/monitoring/secrets || return 1
+    mkdir -p /opt/monitoring/secrets/grafana || return 1
+    mkdir -p /opt/monitoring/secrets/alertmanager || return 1
+
+    echo "Monitoring secrets directory prepared"
+
+    GROUP_GID=$(getent group grafana-secrets | cut -d: -f3)
+    if [ -n "$GROUP_GID" ]; then
+      echo "Grafana secrets group found"
+      if [ "$GROUP_GID" -ne 20001 ]; then
+        echo "Grafana secrets group has incorrect GID"
+        return 1
+      fi
+    else
+      echo "Grafana secrets group not found"
+      if getent group 20001 >/dev/null; then
+        echo "Group with GID 20001 already exists"
+        return 1
+      else
+        echo "GID 20001 is available"
+        groupadd -g 20001 grafana-secrets || return 1
+      fi
+    fi
+
+    GROUP_GID=$(getent group alertmanager-secrets | cut -d: -f3)
+    if [ -n "$GROUP_GID" ]; then
+      echo "Alertmanager secrets group found"
+      if [ "$GROUP_GID" -ne 20002 ]; then
+        echo "Alertmanager secrets group has incorrect GID"
+        return 1
+      fi
+    else
+      echo "Alertmanager secrets group not found"
+      if getent group 20002 >/dev/null; then
+        echo "Group with GID 20002 already exists"
+        return 1
+      else
+        echo "GID 20002 is available"
+        groupadd -g 20002 alertmanager-secrets || return 1
+      fi
+    fi
+
+    chown root:root /opt/monitoring/secrets || return 1
+    chmod 750 /opt/monitoring/secrets || return 1
+    chown root:grafana-secrets /opt/monitoring/secrets/grafana || return 1
+    chmod 750 /opt/monitoring/secrets/grafana || return 1
+    chown root:alertmanager-secrets /opt/monitoring/secrets/alertmanager || return 1
+    chmod 750 /opt/monitoring/secrets/alertmanager || return 1
+
+    aws ssm get-parameter \
+      --region "${var.aws_region}" \
+      --name "grafana-admin-password" \
+      --with-decryption \
+      --query "Parameter.Value" \
+      --output text > /opt/monitoring/secrets/grafana/grafana_admin_password.txt || return 1
+
+    chown root:grafana-secrets /opt/monitoring/secrets/grafana/grafana_admin_password.txt || return 1
+    chmod 640 /opt/monitoring/secrets/grafana/grafana_admin_password.txt || return 1
+
+    aws ssm get-parameter \
+      --region "${var.aws_region}" \
+      --name "alertmanager-smtp-password" \
+      --with-decryption \
+      --query "Parameter.Value" \
+      --output text > /opt/monitoring/secrets/alertmanager/smtp_password.txt || return 1
+
+    chown root:alertmanager-secrets /opt/monitoring/secrets/alertmanager/smtp_password.txt || return 1
+    chmod 640 /opt/monitoring/secrets/alertmanager/smtp_password.txt || return 1
+
+    return 0
+  }
+
   prepare_monitoring() {
 
     # Install Docker Compose plugin
@@ -65,12 +139,36 @@ resource "aws_launch_template" "monitoring" {
     docker compose version || return 1
     docker info --format '{{.LoggingDriver}}' || return 1
 
-    usermod -aG docker ec2-user || return 1
     mkdir -p /opt/monitoring || return 1
-    chown ec2-user:ec2-user /opt/monitoring || return 1
+    chown root:root /opt/monitoring || return 1
+    chmod 755 /opt/monitoring || return 1
+
+    mkdir -p /opt/monitoring/releases || return 1
+    RELEASE_DIR="/opt/monitoring/releases/${var.monitoring_config_commit}" 
+    mkdir -p "$RELEASE_DIR" || return 1
+
     echo "Monitoring instance setup"
     return 0
   }
+
+  download_monitoring_config() (
+    TEMP_DIR=$(mktemp -d) || return 1
+    RELEASE_DIR="/opt/monitoring/releases/${var.monitoring_config_commit}"
+    trap 'rm -rf -- "$TEMP_DIR"' EXIT
+
+    curl -fSL \
+      "https://github.com/Dron3xx-End-to-End/terraform-first-project${var.monitoring_config_commit}.tar.gz" \
+      -o "$TEMP_DIR/monitoring-config.tar.gz" || return 1
+    tar -xzf "$TEMP_DIR/monitoring-config.tar.gz" \
+      -C "$TEMP_DIR" \
+      --strip-components=2 \
+      --wildcards-match-slash \
+      --wildcards '*/monitoring-aws/*' || return 1
+    mv "$TEMP_DIR/docker-compose.yml" "$RELEASE_DIR/" || return 1
+    mv "$TEMP_DIR/prometheus" "$RELEASE_DIR/" || return 1
+    mv "$TEMP_DIR/grafana" "$RELEASE_DIR/" || return 1
+    mv "$TEMP_DIR/alertmanager" "$RELEASE_DIR/" || return 1
+  )
 
   configure_cloudwatch_agent() {
     mkdir -p /opt/aws/amazon-cloudwatch-agent/etc || return 1
@@ -128,6 +226,22 @@ CW_CONFIG
   done
 
   for i in {1..3}; do
+    if passwords; then
+      echo "Passwords retrieval succeeded"
+      break
+    else
+      echo "Passwords retrieval failed, attempt $i"
+      if [ $i -eq 3 ]; then
+        echo "Passwords retrieval failed all 3 attempts"
+        report_instance_failure || exit 1
+        exit 1
+      fi
+      sleep 15
+      continue
+    fi
+  done
+
+  for i in {1..3}; do
     if prepare_monitoring; then
       echo "Monitoring preparation succeeded"
       break
@@ -135,6 +249,22 @@ CW_CONFIG
       echo "Monitoring preparation failed, attempt $i"
       if [ $i -eq 3 ]; then
         echo "Monitoring preparation failed all 3 attempts"
+        report_instance_failure || exit 1
+        exit 1
+      fi
+      sleep 15
+      continue
+    fi
+  done
+
+  for i in {1..3}; do
+    if get_monitoring_config_commit; then
+      echo "Monitoring config retrieval succeeded"
+      break
+    else
+      echo "Monitoring config retrieval failed, attempt $i"
+      if [ $i -eq 3 ]; then
+        echo "Monitoring config retrieval failed all 3 attempts"
         report_instance_failure || exit 1
         exit 1
       fi
@@ -158,8 +288,6 @@ CW_CONFIG
       continue
     fi
   done
-
-  # end of configure_cloudwatch_agent loop
 
   EOF
   )

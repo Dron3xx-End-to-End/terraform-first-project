@@ -53,6 +53,14 @@ resource "aws_iam_role_policy" "monitoring-role-policy" {
         Action   = "ec2:DescribeInstances"
         Effect   = "Allow"
         Resource = "*"
+      },
+      {
+        Action = "ssm:GetParameter"
+        Effect = "Allow"
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/grafana-admin-password",
+          "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/alertmanager-smtp-password"
+          ]
       }
     ]
   })
@@ -146,3 +154,4 @@ resource "aws_iam_role_policy_attachment" "application-role-ssm-attachment" {
   role       = aws_iam_role.application-role.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
+
