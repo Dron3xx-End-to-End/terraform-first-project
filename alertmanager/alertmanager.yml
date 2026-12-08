@@ -4,7 +4,7 @@ global:
   smtp_hello: 'localhost'
   smtp_require_tls: true
   smtp_auth_username: 'monitoringtest@op.pl'
-  smtp_auth_password_file: '/etc/alertmanager/secrets/smtp_password.txt'
+  smtp_auth_password_file: '/run/secrets/alertmanager_smtp_password'
 
 route:
   receiver: 'default'
