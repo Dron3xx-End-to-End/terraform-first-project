@@ -160,10 +160,10 @@ resource "aws_launch_template" "monitoring" {
 
     if [ -d "$RELEASE_DIR" ]; then
       echo "Checking existing release directory"
-      test -f "$RELEASE_DIR/docker-compose.yml" || return 1
-      test -d "$RELEASE_DIR/prometheus" || return 1
-      test -d "$RELEASE_DIR/grafana" || return 1
-      test -d "$RELEASE_DIR/alertmanager" || return 1
+      test -f "$RELEASE_DIR/docker-compose.yml" || { echo "docker-compose.yml is missing in release"; return 1; }
+      test -d "$RELEASE_DIR/prometheus" || { echo "prometheus directory is missing in release"; return 1; }
+      test -d "$RELEASE_DIR/grafana" || { echo "grafana directory is missing in release"; return 1; }
+      test -d "$RELEASE_DIR/alertmanager" || { echo "alertmanager directory is missing in release"; return 1; }
     else
       echo "Release directory does not exist, proceeding with deployment"
       TEMP_DIR=$(mktemp -d /opt/monitoring/.temp/monitoring-config-XXXXXX) || return 1
@@ -176,19 +176,19 @@ resource "aws_launch_template" "monitoring" {
         -C "$TEMP_DIR" \
         --strip-components=1 || return 1
 
-      test -f "$TEMP_DIR/docker-compose.yml" || return 1
-      test -d "$TEMP_DIR/prometheus" || return 1
-      test -d "$TEMP_DIR/grafana" || return 1
-      test -d "$TEMP_DIR/alertmanager" || return 1
+      test -f "$TEMP_DIR/docker-compose.yml" || { echo "docker-compose.yml is missing in temp"; return 1; }
+      test -d "$TEMP_DIR/prometheus" || { echo "prometheus directory is missing in temp"; return 1; }
+      test -d "$TEMP_DIR/grafana" || { echo "grafana directory is missing in temp"; return 1; }
+      test -d "$TEMP_DIR/alertmanager" || { echo "alertmanager directory is missing in temp"; return 1; }
 
       rm "$TEMP_DIR/monitoring-config.tar.gz" || return 1
 
       mv "$TEMP_DIR/"* "$STAGING_DIR/" || return 1
 
-      test -f "$STAGING_DIR/docker-compose.yml" || return 1
-      test -d "$STAGING_DIR/prometheus" || return 1
-      test -d "$STAGING_DIR/grafana" || return 1
-      test -d "$STAGING_DIR/alertmanager" || return 1
+      test -f "$STAGING_DIR/docker-compose.yml" || { echo "docker-compose.yml is missing in staging"; return 1; }
+      test -d "$STAGING_DIR/prometheus" || { echo "prometheus directory is missing in staging"; return 1; }
+      test -d "$STAGING_DIR/grafana" || { echo "grafana directory is missing in staging"; return 1; }
+      test -d "$STAGING_DIR/alertmanager" || { echo "alertmanager directory is missing in staging"; return 1; }
 
       mv "$STAGING_DIR" "$RELEASE_DIR" || return 1
     fi
@@ -221,37 +221,130 @@ resource "aws_launch_template" "monitoring" {
 
   validate_monitoring_config() (
     cd /opt/monitoring/current || return 1
-    test -f "docker-compose.yml" || return 1
-    test -d "prometheus" || return 1
-    test -d "grafana" || return 1
-    test -d "alertmanager" || return 1
-    docker compose config --quiet
+    test -f "docker-compose.yml" || {
+      echo "docker-compose.yml is missing"
+      return 1
+    }
+    test -d "prometheus" || {
+      echo "prometheus directory is missing"
+      return 1
+    }
+    test -d "grafana" || {
+      echo "grafana directory is missing"
+      return 1
+    }
+    test -d "alertmanager" || {
+      echo "alertmanager directory is missing"
+      return 1
+    }
+    docker compose config --quiet || return 1
+    return 0
   )
 
-  rollback_monitoring() {
-    CURRENT_DIR="$1"
-
-    if [ -z "$CURRENT_DIR" ]; then
+  handle_deployment_failure() {
+    echo "Handling deployment failure"
+    PREVIOUS_DIR="$1"
+    
+    if [ -z "$PREVIOUS_DIR" ]; then
       echo "No previous release available for rollback"
       return 1
     fi
 
-    if [ -L "/opt/monitoring/current.next" ]; then
-      rm -- "/opt/monitoring/current.next" || return 1
-    elif [ -e "/opt/monitoring/current.next" ]; then
-      echo "current.next exists but is not a symbolic link"
+    test -f "$PREVIOUS_DIR/docker-compose.yml" || {
+        echo "Invalid previous release: docker-compose.yml is missing"
+        return 1
+    }
+
+    test -d "$PREVIOUS_DIR/prometheus" || {
+        echo "Invalid previous release: prometheus directory is missing"
+        return 1
+    }
+
+    test -d "$PREVIOUS_DIR/grafana" || {
+        echo "Invalid previous release: grafana directory is missing"
+        return 1
+    }
+
+    test -d "$PREVIOUS_DIR/alertmanager" || {
+        echo "Invalid previous release: alertmanager directory is missing"
+        return 1
+    }
+
+    rollback_monitoring "$PREVIOUS_DIR" || return 1
+    return 0
+  }
+
+  rollback_monitoring() {
+    PREVIOUS_DIR="$1"
+
+    if [ -z "$PREVIOUS_DIR" ]; then
+      echo "No previous release directory specified"
+      return 1
+    elif [ ! -d "$PREVIOUS_DIR" ]; then
+      echo "Previous release directory does not exist"
       return 1
     fi
 
-    ln -s "$CURRENT_DIR" /opt/monitoring/current.next || return 1
+    if [ -L /opt/monitoring/current.next ]; then
+      echo "Removing existing current.next symlink"
+      rm -- /opt/monitoring/current.next || return 1
+    elif [ -e /opt/monitoring/current.next ]; then
+      echo "Invalid previous release: current.next exists but is not a symlink"
+      return 1
+    fi
+
+    ln -s "$PREVIOUS_DIR" /opt/monitoring/current.next || return 1
     mv -Tf /opt/monitoring/current.next /opt/monitoring/current || return 1
 
-    if [[ "$(readlink -f /opt/monitoring/current)" != "$CURRENT_DIR" ]]; then
+    if [[ "$(readlink -f /opt/monitoring/current)" != "$(readlink -f "$PREVIOUS_DIR")" ]]; then
       echo "Rollback failed: current does not point to the previous release directory"
       return 1
     else
       echo "Rollback succeeded: current points to the previous release directory"
     fi
+    return 0
+  }
+
+  deploy_monitoring() {
+    RELEASE_DIR="/opt/monitoring/releases/${var.monitoring_config_commit}"
+
+    PREVIOUS_DIR=""
+    if [ -L /opt/monitoring/current ]; then
+      PREVIOUS_DIR="$(readlink -f /opt/monitoring/current || true)"
+      if [ ! -d "$PREVIOUS_DIR" ]; then
+        echo "Current release symlink is broken"
+        return 1
+      fi
+    elif [ -d /opt/monitoring/current ]; then
+      echo "Current release is a directory, not a symlink"
+      return 1
+    elif [ -e /opt/monitoring/current ]; then
+      echo "Current exists but is not a symbolic link"
+      return 1
+    fi
+
+    if ! deploy_monitoring_config "$RELEASE_DIR"; then
+      echo "Deployment failed, attempting rollback"
+      if [ -z "$PREVIOUS_DIR" ]; then
+        echo "No previous release to rollback to"
+        return 1
+      fi
+      handle_deployment_failure "$PREVIOUS_DIR" || { echo "Rollback failed"; return 1; }
+      echo "Rollback completed"
+      return 1
+    fi
+
+    if ! validate_monitoring_config; then
+      echo "Monitoring configuration validation failed, attempting rollback"
+      if [ -z "$PREVIOUS_DIR" ]; then
+        echo "No previous release to rollback to"
+        return 1
+      fi
+      handle_deployment_failure "$PREVIOUS_DIR" || { echo "Rollback failed"; return 1; }
+      echo "Rollback completed"
+      return 1
+    fi
+    return 0
   }
 
   configure_cloudwatch_agent() {
@@ -278,117 +371,46 @@ CW_CONFIG
     return 0
   }
 
-  for i in {1..3}; do
-    if get_instance_metadata; then
-      echo "Instance metadata retrieval succeeded"
-      break
-    else
-      echo "Instance metadata retrieval failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "Instance metadata retrieval failed all 3 attempts"
-        exit 1
-      fi
-      sleep 15
-      continue
-    fi
-  done
+  run_with_retries() {
+    local cmd="$1"
+    local i
+    local attempt=3
 
-  for i in {1..3}; do
-    if install_dependencies; then
-      echo "Dependencies installation succeeded"
-      break
-    else
-      echo "Dependencies installation failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "Dependencies installation failed all 3 attempts"
-        report_instance_failure || exit 1
-        exit 1
-      fi
-      sleep 15
-      continue
+    if [ -z "$cmd" ]; then
+      echo "No command provided"
+      return 1
     fi
-  done
 
-  for i in {1..3}; do
-    if passwords; then
-      echo "Passwords retrieval succeeded"
-      break
-    else
-      echo "Passwords retrieval failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "Passwords retrieval failed all 3 attempts"
-        report_instance_failure || exit 1
-        exit 1
-      fi
-      sleep 15
-      continue
+    if ! declare -f "$cmd" > /dev/null; then
+      echo "function $cmd is not defined"
+      return 1
     fi
-  done
 
-  for i in {1..3}; do
-    if prepare_monitoring; then
-      echo "Monitoring preparation succeeded"
-      break
-    else
-      echo "Monitoring preparation failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "Monitoring preparation failed all 3 attempts"
-        report_instance_failure || exit 1
-        exit 1
-      fi
-      sleep 15
-      continue
+    if [[ "$cmd" == "deploy_monitoring" ]]; then
+      echo "Starting deployment"
+      attempt=1
     fi
-  done
-
-  for i in {1..3}; do
-    if deploy_monitoring_config; then
-      echo "Monitoring config deployment succeeded"
-      break
-    else
-      echo "Monitoring config deployment failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "Monitoring config deployment failed all 3 attempts"
-        report_instance_failure || exit 1
-        exit 1
+    for ((i = 1; i <= attempt; i++)); do
+      if "$cmd"; then
+        echo "function $cmd succeeded on attempt $i"
+        return 0
+      else
+        if [ "$i" -eq "$attempt" ]; then
+          echo "function $cmd failed all $attempt attempts"
+          report_instance_failure || return 1
+          return 1
+        fi
+        sleep 15
       fi
-      sleep 15
-      continue
-    fi
-  done
+    done
+  }
 
-  for i in {1..3}; do
-    if validate_monitoring_config; then
-      echo "Monitoring config validation succeeded"
-      break
-    else
-      echo "Monitoring config validation failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "Monitoring config validation failed all 3 attempts"
-        report_instance_failure || exit 1
-        exit 1
-      fi
-      sleep 15
-      continue
-    fi
-  done
-
-  for i in {1..3}; do
-    if configure_cloudwatch_agent; then
-      echo "CloudWatch agent configuration succeeded"
-      break
-    else
-      echo "CloudWatch agent configuration failed, attempt $i"
-      if [ $i -eq 3 ]; then
-        echo "CloudWatch agent configuration failed all 3 attempts"
-        report_instance_failure || exit 1
-        exit 1
-      fi
-      sleep 15
-      continue
-    fi
-  done
-
+  run_with_retries get_instance_metadata
+  run_with_retries install_dependencies
+  run_with_retries passwords
+  run_with_retries prepare_monitoring
+  run_with_retries deploy_monitoring
+  run_with_retries configure_cloudwatch_agent
   EOF
   )
 }
