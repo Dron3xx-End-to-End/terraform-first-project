@@ -144,31 +144,115 @@ resource "aws_launch_template" "monitoring" {
     chmod 755 /opt/monitoring || return 1
 
     mkdir -p /opt/monitoring/releases || return 1
-    RELEASE_DIR="/opt/monitoring/releases/${var.monitoring_config_commit}" 
-    mkdir -p "$RELEASE_DIR" || return 1
+    mkdir -p /opt/monitoring/.temp || return 1
 
     echo "Monitoring instance setup"
     return 0
   }
 
-  download_monitoring_config() (
-    TEMP_DIR=$(mktemp -d) || return 1
-    RELEASE_DIR="/opt/monitoring/releases/${var.monitoring_config_commit}"
-    trap 'rm -rf -- "$TEMP_DIR"' EXIT
+  deploy_monitoring_config() (
+    TEMP_DIR=""
+    STAGING_DIR=""
 
-    curl -fSL \
-      "https://github.com/Dron3xx-End-to-End/terraform-first-project${var.monitoring_config_commit}.tar.gz" \
-      -o "$TEMP_DIR/monitoring-config.tar.gz" || return 1
-    tar -xzf "$TEMP_DIR/monitoring-config.tar.gz" \
-      -C "$TEMP_DIR" \
-      --strip-components=2 \
-      --wildcards-match-slash \
-      --wildcards '*/monitoring-aws/*' || return 1
-    mv "$TEMP_DIR/docker-compose.yml" "$RELEASE_DIR/" || return 1
-    mv "$TEMP_DIR/prometheus" "$RELEASE_DIR/" || return 1
-    mv "$TEMP_DIR/grafana" "$RELEASE_DIR/" || return 1
-    mv "$TEMP_DIR/alertmanager" "$RELEASE_DIR/" || return 1
+    trap 'rm -rf -- "$TEMP_DIR" "$STAGING_DIR"' EXIT
+
+    RELEASE_DIR="$1"
+
+    if [ -d "$RELEASE_DIR" ]; then
+      echo "Checking existing release directory"
+      test -f "$RELEASE_DIR/docker-compose.yml" || return 1
+      test -d "$RELEASE_DIR/prometheus" || return 1
+      test -d "$RELEASE_DIR/grafana" || return 1
+      test -d "$RELEASE_DIR/alertmanager" || return 1
+    else
+      echo "Release directory does not exist, proceeding with deployment"
+      TEMP_DIR=$(mktemp -d /opt/monitoring/.temp/monitoring-config-XXXXXX) || return 1
+      STAGING_DIR=$(mktemp -d "/opt/monitoring/releases/${var.monitoring_config_commit}.staging-XXXXXX") || return 1
+
+      curl -fSL \
+        "https://github.com/Dron3xx-End-to-End/terraform-first-project/archive/${var.monitoring_config_commit}.tar.gz" \
+        -o "$TEMP_DIR/monitoring-config.tar.gz" || return 1
+      tar -xzf "$TEMP_DIR/monitoring-config.tar.gz" \
+        -C "$TEMP_DIR" \
+        --strip-components=1 || return 1
+
+      test -f "$TEMP_DIR/docker-compose.yml" || return 1
+      test -d "$TEMP_DIR/prometheus" || return 1
+      test -d "$TEMP_DIR/grafana" || return 1
+      test -d "$TEMP_DIR/alertmanager" || return 1
+
+      rm "$TEMP_DIR/monitoring-config.tar.gz" || return 1
+
+      mv "$TEMP_DIR/"* "$STAGING_DIR/" || return 1
+
+      test -f "$STAGING_DIR/docker-compose.yml" || return 1
+      test -d "$STAGING_DIR/prometheus" || return 1
+      test -d "$STAGING_DIR/grafana" || return 1
+      test -d "$STAGING_DIR/alertmanager" || return 1
+
+      mv "$STAGING_DIR" "$RELEASE_DIR" || return 1
+    fi
+
+    if [ -L "/opt/monitoring/current.next" ]; then
+      rm -- "/opt/monitoring/current.next" || return 1
+    elif [ -e "/opt/monitoring/current.next" ]; then
+      echo "current.next exists but is not a symbolic link"
+      return 1
+    fi
+
+    ln -s "$RELEASE_DIR" /opt/monitoring/current.next || return 1
+
+    if [ ! -L "/opt/monitoring/current" ] && [ -e "/opt/monitoring/current" ]; then
+      echo "current exists but is not a symbolic link"
+      return 1
+    fi
+
+    mv -Tf /opt/monitoring/current.next /opt/monitoring/current || return 1
+
+    if [[ "$(readlink -f /opt/monitoring/current)" != "$(readlink -f "$RELEASE_DIR")" ]]; then
+      echo "Deployment failed: current does not point to the expected release directory"
+      return 1
+    else
+      echo "Deployment succeeded: current points to the expected release directory"
+    fi
+
+    return 0
   )
+
+  validate_monitoring_config() (
+    cd /opt/monitoring/current || return 1
+    test -f "docker-compose.yml" || return 1
+    test -d "prometheus" || return 1
+    test -d "grafana" || return 1
+    test -d "alertmanager" || return 1
+    docker compose config --quiet
+  )
+
+  rollback_monitoring() {
+    CURRENT_DIR="$1"
+
+    if [ -z "$CURRENT_DIR" ]; then
+      echo "No previous release available for rollback"
+      return 1
+    fi
+
+    if [ -L "/opt/monitoring/current.next" ]; then
+      rm -- "/opt/monitoring/current.next" || return 1
+    elif [ -e "/opt/monitoring/current.next" ]; then
+      echo "current.next exists but is not a symbolic link"
+      return 1
+    fi
+
+    ln -s "$CURRENT_DIR" /opt/monitoring/current.next || return 1
+    mv -Tf /opt/monitoring/current.next /opt/monitoring/current || return 1
+
+    if [[ "$(readlink -f /opt/monitoring/current)" != "$CURRENT_DIR" ]]; then
+      echo "Rollback failed: current does not point to the previous release directory"
+      return 1
+    else
+      echo "Rollback succeeded: current points to the previous release directory"
+    fi
+  }
 
   configure_cloudwatch_agent() {
     mkdir -p /opt/aws/amazon-cloudwatch-agent/etc || return 1
@@ -258,13 +342,29 @@ CW_CONFIG
   done
 
   for i in {1..3}; do
-    if get_monitoring_config_commit; then
-      echo "Monitoring config retrieval succeeded"
+    if deploy_monitoring_config; then
+      echo "Monitoring config deployment succeeded"
       break
     else
-      echo "Monitoring config retrieval failed, attempt $i"
+      echo "Monitoring config deployment failed, attempt $i"
       if [ $i -eq 3 ]; then
-        echo "Monitoring config retrieval failed all 3 attempts"
+        echo "Monitoring config deployment failed all 3 attempts"
+        report_instance_failure || exit 1
+        exit 1
+      fi
+      sleep 15
+      continue
+    fi
+  done
+
+  for i in {1..3}; do
+    if validate_monitoring_config; then
+      echo "Monitoring config validation succeeded"
+      break
+    else
+      echo "Monitoring config validation failed, attempt $i"
+      if [ $i -eq 3 ]; then
+        echo "Monitoring config validation failed all 3 attempts"
         report_instance_failure || exit 1
         exit 1
       fi
