@@ -53,7 +53,6 @@ networks:
 
 secrets:
   grafana_admin_password:
-    file: ./secrets/grafana/grafana_admin_password.txt
-
+    file: /opt/monitoring/secrets/grafana/grafana_admin_password.txt
   alertmanager_smtp_password:
-    file: ./secrets/alertmanager/smtp_password.txt
+    file: /opt/monitoring/secrets/alertmanager/smtp_password.txt
