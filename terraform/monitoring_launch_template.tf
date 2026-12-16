@@ -344,6 +344,19 @@ resource "aws_launch_template" "monitoring" {
       echo "Rollback completed"
       return 1
     fi
+    docker compose -f "$RELEASE_DIR/docker-compose.yml" up -d || {
+      echo "Failed to start monitoring services"
+      if [ -n "$PREVIOUS_DIR" ]; then
+        handle_deployment_failure "$PREVIOUS_DIR" || { echo "Rollback failed"; return 1; }
+        echo "Rollback completed"
+        docker compose -f "$PREVIOUS_DIR/docker-compose.yml" up -d || {
+          echo "Failed to start monitoring services after rollback"
+          return 1
+        }
+        echo "Monitoring services started successfully after rollback"
+      fi
+      return 1
+    }
     return 0
   }
 
@@ -397,6 +410,10 @@ CW_CONFIG
       else
         if [ "$i" -eq "$attempt" ]; then
           echo "function $cmd failed all $attempt attempts"
+          if [[ "$cmd" == "get_instance_metadata" ]]; then
+            echo "Failed to get instance metadata"
+            return 1
+          fi
           report_instance_failure || return 1
           return 1
         fi
